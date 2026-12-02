@@ -3,6 +3,13 @@
 A minimal, list-style Android home launcher. Free, no subscription, no ads, no tracking,
 no internet permission. About 70 KB.
 
+<p align="center">
+  <img src="docs/screenshots/home.png" width="200" alt="Home screen with a widget and pinned apps">
+  <img src="docs/screenshots/drawer.png" width="200" alt="App drawer with A–Z scrubber">
+  <img src="docs/screenshots/themed.png" width="200" alt="Mint theme with themed icons">
+  <img src="docs/screenshots/settings.png" width="200" alt="Lune settings">
+</p>
+
 ## Features
 
 - **Home screen:** big clock and date, up to 10 pinned apps as a clean text list, widgets
@@ -62,6 +69,11 @@ tools/testpack/          a tiny icon pack used to test icon-pack support
 
 - `EXPAND_STATUS_BAR` for swipe-down-for-notifications
 - `REQUEST_DELETE_PACKAGES` for "Uninstall" in the app menu (Android still asks you to confirm)
+
+## Credits
+
+Built with [Claude](https://claude.ai) by Anthropic, which wrote and tested the code
+alongside the project's author.
 
 ## License
 
