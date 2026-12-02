@@ -1,0 +1,9 @@
+# build output
+bin/
+obj/
+gen/
+*.apk
+*.dex
+# signing keys - never commit these
+*.keystore
+*.jks
