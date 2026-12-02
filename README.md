@@ -1,0 +1,68 @@
+# Lune
+
+A minimal, list-style Android home launcher. Free, no subscription, no ads, no tracking,
+no internet permission. About 70 KB.
+
+## Features
+
+- **Home screen:** big clock and date, up to 10 pinned apps as a clean text list, widgets
+- **App drawer:** swipe up; the keyboard opens straight into search, an A–Z strip on the
+  right jumps through the list, and Enter launches the top result
+- **Widgets:** add any widget, drag to resize, reorder, remove. A divider line shows how
+  much room is left, so widgets never push your apps off screen
+- **Themes:** 7 color themes (Lune, Ember, Mint, Rose, Ocean, Mono, Paper)
+- **Icons:** system, circle, squircle, rounded square, themed (Android 13-style monochrome),
+  no icons, or any ADW/Nova-format icon pack
+- **Clock:** size, font, color, position, 12/24-hour, seconds, date style; tapping the
+  clock or the date can open any app
+- **App names:** choose the font and size
+- **Gestures:** swipe up for apps, swipe down for notifications, long-press for menus
+- Hide apps from the list (search still finds them)
+
+Requires Android 6.0+ (tested on Android 17).
+
+## Install
+
+Download the APK from Releases, then either open it on your phone or:
+
+```
+adb install lune.apk
+```
+
+Press Home and choose Lune, or set it under Settings → Apps → Default apps → Home app.
+Long-press empty space on the home screen for **Lune settings**.
+
+## Build
+
+No Gradle needed. On Debian/Ubuntu:
+
+```
+sudo apt install aapt apksigner dalvik-exchange android-sdk-platform-23 zipalign openjdk-17-jdk
+LUNE_KS_PASS=choose-a-password ./build.sh
+```
+
+The APK lands in `bin/lune.apk`. The first build creates `lune.keystore` for signing;
+keep it private and backed up, since updates must be signed with the same key.
+
+## Layout
+
+```
+src/dev/lune/launcher/
+  MainActivity.java      home screen, drawer, widgets, settings
+  IconProvider.java      icon styles and icon pack loading
+  LuneDialog.java        themed menu dialogs
+  LuneTheme.java         color themes
+  AlphabetScrubber.java  the A–Z strip
+  Widgets.java           widget host with long-press support
+  AppEntry.java          one app in the list
+tools/testpack/          a tiny icon pack used to test icon-pack support
+```
+
+## Permissions
+
+- `EXPAND_STATUS_BAR` for swipe-down-for-notifications
+- `REQUEST_DELETE_PACKAGES` for "Uninstall" in the app menu (Android still asks you to confirm)
+
+## License
+
+MIT

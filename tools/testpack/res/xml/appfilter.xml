@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item component="ComponentInfo{com.android.chrome/com.google.android.apps.chrome.Main}" drawable="pack_chrome" />
+    <item component="ComponentInfo{com.android.settings/com.android.settings.Settings}" drawable="pack_settings" />
+    <item component="ComponentInfo{com.google.android.deskclock/com.android.deskclock.DeskClock}" drawable="pack_clock" />
+</resources>
