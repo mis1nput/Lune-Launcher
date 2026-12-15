@@ -18,7 +18,7 @@ aapt package -f -m -J gen -M AndroidManifest.xml -S res -I $JAR
 javac -Xlint:-options --release 8 -classpath $JAR -d obj $(find src gen -name '*.java')
 $BT/dx --dex --min-sdk-version=23 --output=bin/classes.dex obj
 aapt package -f -M AndroidManifest.xml -S res -I $JAR -F bin/unsigned.apk \
-  --min-sdk-version 23 --target-sdk-version 34 --version-code 10 --version-name 1.9
+  --min-sdk-version 23 --target-sdk-version 34 --version-code 11 --version-name 2.0
 (cd bin && aapt add unsigned.apk classes.dex >/dev/null)
 zipalign -f -p 4 bin/unsigned.apk bin/aligned.apk
 [ -f lune.keystore ] || keytool -genkeypair -keystore lune.keystore -alias lune -keyalg RSA \

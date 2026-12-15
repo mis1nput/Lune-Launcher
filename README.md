@@ -14,7 +14,11 @@ no internet permission. About 70 KB.
 
 - **Home screen:** big clock and date, up to 10 pinned apps as a clean text list, widgets
 - **App drawer:** swipe up; the keyboard opens straight into search, an A–Z strip on the
-  right jumps through the list, and Enter launches the top result
+  right jumps through the list, and Enter launches the top result. Your last few apps
+  sit at the top
+- **Smart search:** finds apps by initials ("gm" → Google Maps), with typos ("gmial"),
+  or by skipped letters ("sptfy"), ignores accents, and ranks apps you open often higher.
+  When nothing matches, search the web or the Play Store instead
 - **Widgets:** add any widget, drag to resize, reorder, remove. A divider line shows how
   much room is left, so widgets never push your apps off screen
 - **Themes:** 7 color themes (Lune, Ember, Mint, Rose, Ocean, Mono, Paper)
@@ -23,7 +27,11 @@ no internet permission. About 70 KB.
 - **Clock:** size, font, color, position, 12/24-hour, seconds, date style; tapping the
   clock or the date can open any app
 - **App names:** choose the font and size
-- **Gestures:** swipe up for apps, swipe down for notifications, long-press for menus
+- **Gestures:** swipe up for apps, swipe down for notifications, long-press for menus,
+  swipe left or right to open an app you choose, double-tap empty space to lock (Android 9+)
+- **Rename apps:** long-press → Rename. Search still finds the original name
+- **Backup and restore:** save all Lune settings to a file and load them on another phone
+  (widgets stay behind, since Android ties them to one install)
 - Hide apps from the list (search still finds them)
 
 Requires Android 6.0+ (tested on Android 17).
@@ -62,6 +70,8 @@ src/dev/lune/launcher/
   AlphabetScrubber.java  the A–Z strip
   Widgets.java           widget host with long-press support
   AppEntry.java          one app in the list
+  Search.java            search ranking (initials, typos, usage)
+  LockService.java       accessibility service for double-tap to lock
 tools/testpack/          a tiny icon pack used to test icon-pack support
 ```
 
@@ -69,6 +79,8 @@ tools/testpack/          a tiny icon pack used to test icon-pack support
 
 - `EXPAND_STATUS_BAR` for swipe-down-for-notifications
 - `REQUEST_DELETE_PACKAGES` for "Uninstall" in the app menu (Android still asks you to confirm)
+- An optional accessibility service, used only for double-tap to lock. It is off until you
+  turn it on, receives no screen content, and can do nothing except lock the screen
 
 ## Credits
 

@@ -5,6 +5,8 @@ import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProviderInfo;
 import android.app.ActivityOptions;
+import android.app.SearchManager;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -51,6 +53,12 @@ import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -79,6 +87,10 @@ public class MainActivity extends Activity {
             KEY_DATE_STYLE = "date_style";
     private static final String KEY_ICON_STYLE = "icon_style", KEY_APP_FONT = "app_font",
             KEY_APP_SIZE = "app_size", KEY_DIVIDER = "divider";
+    private static final String KEY_RENAMES = "renames", KEY_USAGE = "usage", KEY_RECENT = "recent",
+            KEY_RECENTS_ON = "drawer_recents", KEY_DOUBLE_TAP = "double_tap_lock",
+            KEY_SWIPE_LEFT_APP = "swipe_left_app", KEY_SWIPE_RIGHT_APP = "swipe_right_app";
+    private static final int MAX_RECENT = 4;
     private static final String[] APP_SIZE_NAMES = {"Small", "Medium", "Large"};
     private static final int[] FAV_SIZES = {20, 24, 28}, DRAWER_SIZES = {16, 18, 20};
 
@@ -97,10 +109,10 @@ public class MainActivity extends Activity {
             "EEEE", null};
     private static final int MAX_FAVS = 10;
     private static final int HOST_ID = 1024;
-    private static final int REQ_BIND = 100, REQ_CONFIGURE = 101;
+    private static final int REQ_BIND = 100, REQ_CONFIGURE = 101, REQ_EXPORT = 102, REQ_IMPORT = 103;
 
     private static final int M_FAV_ADD = 1, M_FAV_REMOVE = 2, M_INFO = 3, M_UNINSTALL = 4,
-            M_HIDE = 5, M_UNHIDE = 6, M_UP = 7, M_DOWN = 8,
+            M_HIDE = 5, M_UNHIDE = 6, M_UP = 7, M_DOWN = 8, M_RENAME = 9,
             M_WALLPAPER = 20, M_SETTINGS = 21, M_UNHIDE_ALL = 22,
             M_ADD_WIDGET = 23, M_LUNE_SETTINGS = 24,
             W_RESIZE = 30, W_UP = 31, W_DOWN = 32, W_REMOVE = 33;
@@ -118,6 +130,13 @@ public class MainActivity extends Activity {
     private final List<AppEntry> shown = new ArrayList<>();
     private final List<String> favKeys = new ArrayList<>();
     private final Set<String> hidden = new HashSet<>();
+    private final Map<String, String> renames = new HashMap<>();   // app key -> custom label
+    private final Map<String, Integer> usage = new HashMap<>();    // app key -> times opened
+    private final List<String> recentKeys = new ArrayList<>();     // most recent first
+    private int recentCount;            // how many rows at the top of `shown` are recents
+    private boolean recentsDirty;
+    private LinearLayout noMatch;       // web / Play Store search when nothing matches
+    private TextView webRow, playRow;
 
     private FrameLayout root;
     private LinearLayout home, favContainer, drawerContent;
@@ -247,6 +266,34 @@ public class MainActivity extends Activity {
         }
         hidden.clear();
         hidden.addAll(prefs.getStringSet(KEY_HIDDEN, new HashSet<String>()));
+        renames.clear();
+        for (String[] kv : pairs(prefs.getString(KEY_RENAMES, ""))) renames.put(kv[0], kv[1]);
+        usage.clear();
+        for (String[] kv : pairs(prefs.getString(KEY_USAGE, ""))) {
+            try { usage.put(kv[0], Integer.parseInt(kv[1])); } catch (NumberFormatException ignored) { }
+        }
+        recentKeys.clear();
+        for (String k : prefs.getString(KEY_RECENT, "").split("\n")) if (!k.isEmpty()) recentKeys.add(k);
+    }
+
+    /** Parses "key\tvalue" lines. */
+    private static List<String[]> pairs(String raw) {
+        List<String[]> out = new ArrayList<>();
+        for (String line : raw.split("\n")) {
+            String[] kv = line.split("\t", 2);
+            if (kv.length == 2 && !kv[0].isEmpty()) out.add(kv);
+        }
+        return out;
+    }
+
+    private static String joinPairs(Map<String, ?> m) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, ?> e : m.entrySet()) sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+        return sb.toString();
+    }
+
+    private void saveRenames() {
+        prefs.edit().putString(KEY_RENAMES, joinPairs(renames)).apply();
     }
 
     private void saveFavs() {
@@ -379,6 +426,7 @@ public class MainActivity extends Activity {
                 // Hardware Enter fires down + up; only act once.
                 if (e != null && e.getAction() != KeyEvent.ACTION_DOWN) return true;
                 if (!shown.isEmpty()) launch(shown.get(0), null);
+                else if (search.length() > 0) webSearch(search.getText().toString().trim());
                 return true;
             }
         });
@@ -415,6 +463,20 @@ public class MainActivity extends Activity {
         });
         listArea.addView(list, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        noMatch = new LinearLayout(this);
+        noMatch.setOrientation(LinearLayout.VERTICAL);
+        noMatch.setVisibility(View.GONE);
+        webRow = fallbackRow(new View.OnClickListener() {
+            @Override public void onClick(View v) { webSearch(search.getText().toString().trim()); }
+        });
+        playRow = fallbackRow(new View.OnClickListener() {
+            @Override public void onClick(View v) { storeSearch(search.getText().toString().trim()); }
+        });
+        noMatch.addView(webRow);
+        noMatch.addView(playRow);
+        listArea.addView(noMatch, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
         scrubber = new AlphabetScrubber(this);
         scrubber.setPadding(0, dp(8), 0, dp(24));
@@ -453,6 +515,21 @@ public class MainActivity extends Activity {
         });
     }
 
+    private TextView fallbackRow(View.OnClickListener l) {
+        TextView t = new TextView(this);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setMinHeight(dp(58));
+        t.setPadding(dp(24), 0, dp(24), 0);
+        t.setBackground(selectableBg());
+        t.setOnClickListener(l);
+        t.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return t;
+    }
+
     private LinearLayout.LayoutParams wrap() {
         return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -468,7 +545,9 @@ public class MainActivity extends Activity {
                 // A slow, deliberate swipe counts too, once it has travelled far enough.
                 if (flung || e1 == null) return false;
                 float dy = e2.getY() - e1.getY(), dx = e2.getX() - e1.getX();
-                if (Math.abs(dy) < Math.abs(dx) * 1.5f || Math.abs(dy) < minDist * 1.5f) return false;
+                boolean vertical = Math.abs(dy) >= Math.abs(dx) * 1.5f && Math.abs(dy) >= minDist * 1.5f;
+                boolean horizontal = Math.abs(dx) >= Math.abs(dy) * 1.5f && Math.abs(dx) >= minDist * 2f;
+                if (!vertical && !horizontal) return false;
                 return onFling(e1, e2, 0, 0);
             }
 
@@ -476,6 +555,14 @@ public class MainActivity extends Activity {
             public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
                 if (flung || e1 == null) return false;
                 float dy = e2.getY() - e1.getY(), dx = e2.getX() - e1.getX();
+                if (!drawerOpen && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) >= minDist) {
+                    // Swipe left / right on home opens the app chosen in settings, if any.
+                    String key = dx < 0 ? KEY_SWIPE_LEFT_APP : KEY_SWIPE_RIGHT_APP;
+                    if (prefs.getString(key, null) == null) return false;
+                    flung = true;
+                    openChosenApp(key, null);
+                    return true;
+                }
                 if (Math.abs(dy) < Math.abs(dx) || Math.abs(dy) < minDist) return false;
                 if (!drawerOpen) {
                     if (dy < 0) openDrawer(); else expandNotifications();
@@ -485,6 +572,22 @@ public class MainActivity extends Activity {
                     flung = true;
                 }
                 return flung;
+            }
+
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (drawerOpen || resizingId >= 0 || !prefs.getBoolean(KEY_DOUBLE_TAP, false)) return false;
+                // Only on empty space: not the clock, date, widgets or pinned apps.
+                if (hit(clock, e) || hit(date, e) || hit(widgetContainer, e) || hit(favContainer, e)) return false;
+                if (!LockService.lock()) {
+                    Toast.makeText(MainActivity.this, android.os.Build.VERSION.SDK_INT < 28
+                            ? "Double-tap to lock needs Android 9 or newer"
+                            : "Turn on \"Lune: double-tap to lock\" in Accessibility", Toast.LENGTH_LONG).show();
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        safeStart(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), null);
+                    }
+                }
+                return true;
             }
         });
     }
@@ -554,6 +657,7 @@ public class MainActivity extends Activity {
         drawer.animate().alpha(1f).translationY(0f).setDuration(220)
                 .setInterpolator(new DecelerateInterpolator()).setListener(null).start();
         home.animate().alpha(0f).setDuration(180).start();
+        if (recentsDirty) refreshDrawer();
         list.setSelection(0);
         if (prefs.getBoolean(KEY_KEYBOARD, true)) {
             search.requestFocus();
@@ -597,7 +701,7 @@ public class MainActivity extends Activity {
         bubble.setVisibility(View.VISIBLE);
         int target = -1;
         int want = AlphabetScrubber.LETTERS.indexOf(letter);
-        for (int i = 0; i < shown.size(); i++) {
+        for (int i = recentCount; i < shown.size(); i++) {
             if (AlphabetScrubber.LETTERS.indexOf(shown.get(i).letter) >= want) { target = i; break; }
         }
         if (target < 0) target = Math.max(0, shown.size() - 1);
@@ -607,6 +711,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ app data
 
     private void reloadApps() {
+        final Map<String, String> names = new HashMap<>(renames); // read on the UI thread
         bg.execute(new Runnable() {
             @Override public void run() {
                 Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -617,8 +722,9 @@ public class MainActivity extends Activity {
                     if (ri.activityInfo == null || me.equals(ri.activityInfo.packageName)) continue;
                     CharSequence l = ri.loadLabel(pm);
                     String label = l == null ? ri.activityInfo.packageName : l.toString().trim();
-                    result.add(new AppEntry(label,
-                            new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)));
+                    ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+                    String custom = names.get(cn.flattenToString());
+                    result.add(new AppEntry(custom != null ? custom : label, label, cn));
                 }
                 final Collator col = Collator.getInstance();
                 col.setStrength(Collator.PRIMARY);
@@ -647,8 +753,18 @@ public class MainActivity extends Activity {
 
     private void refreshDrawer() {
         shown.clear();
-        String q = search.getText().toString().trim().toLowerCase();
+        recentCount = 0;
+        recentsDirty = false;
+        String q = search.getText().toString().trim();
         if (q.isEmpty()) {
+            if (prefs.getBoolean(KEY_RECENTS_ON, true)) {
+                for (String k : recentKeys) {
+                    AppEntry a = byKey.get(k);
+                    if (a == null || hidden.contains(k)) continue;
+                    shown.add(a);
+                    if (++recentCount == MAX_RECENT) break;
+                }
+            }
             Set<Character> letters = new HashSet<>();
             for (AppEntry a : apps) {
                 if (hidden.contains(a.key)) continue;
@@ -657,26 +773,51 @@ public class MainActivity extends Activity {
             }
             scrubber.setAvailable(letters);
             scrubber.setVisibility(View.VISIBLE);
+            noMatch.setVisibility(View.GONE);
         } else {
-            // Search also finds hidden apps. Prefix matches rank first.
-            List<AppEntry> starts = new ArrayList<>(), words = new ArrayList<>(),
-                    contains = new ArrayList<>();
-            for (AppEntry a : apps) {
-                if (a.sortKey.startsWith(q)) starts.add(a);
-                else if (wordStarts(a.sortKey, q)) words.add(a);
-                else if (a.sortKey.contains(q)) contains.add(a);
-            }
-            shown.addAll(starts);
-            shown.addAll(words);
-            shown.addAll(contains);
+            // Search also finds hidden apps, and renamed apps by their original name.
+            shown.addAll(Search.rank(apps, q, usage));
             scrubber.setVisibility(View.GONE);
+            if (shown.isEmpty()) {
+                webRow.setText("Search the web for \u201c" + q + "\u201d");
+                playRow.setText("Search Play Store for \u201c" + q + "\u201d");
+                noMatch.setVisibility(View.VISIBLE);
+            } else {
+                noMatch.setVisibility(View.GONE);
+            }
         }
         adapter.notifyDataSetChanged();
     }
 
-    private static boolean wordStarts(String s, String q) {
-        for (String w : s.split("\\s+")) if (w.startsWith(q)) return true;
-        return false;
+    private void webSearch(String q) {
+        if (q.isEmpty()) return;
+        hideKeyboard();
+        Intent i = new Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, q);
+        if (!tryStart(i)) {
+            safeStart(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://duckduckgo.com/?q=" + Uri.encode(q))), null);
+        }
+    }
+
+    private void storeSearch(String q) {
+        if (q.isEmpty()) return;
+        hideKeyboard();
+        if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=" + Uri.encode(q) + "&c=apps")))) {
+            safeStart(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/search?c=apps&q=" + Uri.encode(q))), null);
+        }
+    }
+
+    /** Starts an activity, returning false (without a toast) if nothing handles it. */
+    private boolean tryStart(Intent i) {
+        try {
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ favorites
@@ -754,6 +895,7 @@ public class MainActivity extends Activity {
             if (hidden.contains(a.key)) { ids.add(M_UNHIDE); names.add("Unhide"); }
             else { ids.add(M_HIDE); names.add("Hide from list"); }
         }
+        ids.add(M_RENAME); names.add("Rename");
         ids.add(M_INFO); names.add("App info");
         ids.add(M_UNINSTALL); names.add("Uninstall");
         menu(a.label, names, -1, new LuneDialog.Pick() {
@@ -797,6 +939,9 @@ public class MainActivity extends Activity {
             case M_UNHIDE:
                 hidden.remove(a.key); saveHidden(); refreshDrawer();
                 break;
+            case M_RENAME:
+                promptRename(a);
+                break;
             case M_INFO:
                 safeStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", a.component.getPackageName(), null)), null);
@@ -806,6 +951,19 @@ public class MainActivity extends Activity {
                         Uri.fromParts("package", a.component.getPackageName(), null)), null);
                 break;
         }
+    }
+
+    private void promptRename(final AppEntry a) {
+        LuneDialog.prompt(this, theme, "Rename", a.label, a.original,
+                a.renamed() ? "Reset" : null, new LuneDialog.Text() {
+            @Override public void done(String text) {
+                String t = text == null ? "" : text.replaceAll("[\\t\\n\\r]+", " ").trim();
+                if (t.isEmpty() || t.equals(a.original)) renames.remove(a.key);
+                else renames.put(a.key, t);
+                saveRenames();
+                reloadApps();
+            }
+        });
     }
 
     private void showHomeMenu(View anchor) {
@@ -866,6 +1024,12 @@ public class MainActivity extends Activity {
                 "Keyboard on swipe up\t" + (kb ? "On" : "Off"),
                 "Clock tap opens\t" + tapAppName(KEY_CLOCK_APP, "Alarms"),
                 "Date tap opens\t" + tapAppName(KEY_DATE_APP, "Calendar"),
+                "Recent apps in drawer\t" + (prefs.getBoolean(KEY_RECENTS_ON, true) ? "On" : "Off"),
+                "Double-tap to lock\t" + (prefs.getBoolean(KEY_DOUBLE_TAP, false) ? "On" : "Off"),
+                "Swipe left opens\t" + tapAppName(KEY_SWIPE_LEFT_APP, "Nothing"),
+                "Swipe right opens\t" + tapAppName(KEY_SWIPE_RIGHT_APP, "Nothing"),
+                "Back up settings",
+                "Restore settings",
         };
         menu("Lune settings", items, -1, new LuneDialog.Pick() {
             @Override public void pick(int which) {
@@ -886,6 +1050,16 @@ public class MainActivity extends Activity {
                         break;
                     case 7: pickTapApp(KEY_CLOCK_APP, "alarms"); break;
                     case 8: pickTapApp(KEY_DATE_APP, "calendar"); break;
+                    case 9:
+                        prefs.edit().putBoolean(KEY_RECENTS_ON, !prefs.getBoolean(KEY_RECENTS_ON, true)).apply();
+                        refreshDrawer();
+                        showSettings();
+                        break;
+                    case 10: toggleDoubleTap(); break;
+                    case 11: pickTapApp(KEY_SWIPE_LEFT_APP, "nothing"); break;
+                    case 12: pickTapApp(KEY_SWIPE_RIGHT_APP, "nothing"); break;
+                    case 13: startBackup(); break;
+                    case 14: startRestore(); break;
                 }
             }
         });
@@ -1078,6 +1252,8 @@ public class MainActivity extends Activity {
         bubbleBg.setColor(theme.accent);
         bubble.setTextColor(theme.onAccent);
         scrubber.setColors(theme.accent, theme.text);
+        webRow.setTextColor(theme.text);
+        playRow.setTextColor(theme.text);
         updateDivider();
         if ("themed".equals(iconProvider.style())) refreshIcons();
         adapter.notifyDataSetChanged();
@@ -1088,11 +1264,24 @@ public class MainActivity extends Activity {
 
     private void launch(AppEntry a, View from) {
         hideKeyboard();
+        noteLaunch(a.key);
         Intent i = new Intent(Intent.ACTION_MAIN);
         i.addCategory(Intent.CATEGORY_LAUNCHER);
         i.setComponent(a.component);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         safeStart(i, from);
+    }
+
+    /** Remembers what was opened, for the drawer's recent apps and search ranking. */
+    private void noteLaunch(String key) {
+        Integer n = usage.get(key);
+        usage.put(key, n == null ? 1 : n + 1);
+        recentKeys.remove(key);
+        recentKeys.add(0, key);
+        while (recentKeys.size() > 12) recentKeys.remove(recentKeys.size() - 1);
+        prefs.edit().putString(KEY_USAGE, joinPairs(usage))
+                .putString(KEY_RECENT, TextUtils.join("\n", recentKeys)).apply();
+        recentsDirty = true; // rebuilt next time the drawer opens, not under the user's finger
     }
 
     private void safeStart(Intent i, View from) {
@@ -1134,13 +1323,140 @@ public class MainActivity extends Activity {
             labels[i + 1] = choices.get(i).label;
             if (choices.get(i).key.equals(current)) checked = i + 1;
         }
-        String title = KEY_CLOCK_APP.equals(prefKey) ? "Tapping the clock opens" : "Tapping the date opens";
+        String title = KEY_CLOCK_APP.equals(prefKey) ? "Tapping the clock opens"
+                : KEY_DATE_APP.equals(prefKey) ? "Tapping the date opens"
+                : KEY_SWIPE_LEFT_APP.equals(prefKey) ? "Swiping left opens" : "Swiping right opens";
+        if (!KEY_CLOCK_APP.equals(prefKey) && !KEY_DATE_APP.equals(prefKey)) labels[0] = "Nothing";
         menu(title, labels, checked, new LuneDialog.Pick() {
             @Override public void pick(int which) {
                 if (which == 0) prefs.edit().remove(prefKey).apply();
                 else prefs.edit().putString(prefKey, choices.get(which - 1).key).apply();
             }
         });
+    }
+
+    // ------------------------------------------------------------------ double-tap to lock
+
+    private void toggleDoubleTap() {
+        boolean on = !prefs.getBoolean(KEY_DOUBLE_TAP, false);
+        if (on && android.os.Build.VERSION.SDK_INT < 28) {
+            Toast.makeText(this, "Double-tap to lock needs Android 9 or newer", Toast.LENGTH_LONG).show();
+            return;
+        }
+        prefs.edit().putBoolean(KEY_DOUBLE_TAP, on).apply();
+        if (on && !LockService.isRunning()) {
+            Toast.makeText(this, "Last step: turn on \"Lune: double-tap to lock\" here",
+                    Toast.LENGTH_LONG).show();
+            safeStart(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), null);
+        } else {
+            showSettings();
+        }
+    }
+
+    // ------------------------------------------------------------------ backup / restore
+
+    // Widgets aren't backed up: their ids belong to this install and can't be moved.
+
+    private void startBackup() {
+        String day = android.text.format.DateFormat.format("yyyy-MM-dd", System.currentTimeMillis()).toString();
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "lune-backup-" + day + ".json");
+        try { startActivityForResult(i, REQ_EXPORT); }
+        catch (Exception e) { Toast.makeText(this, "No file picker found", Toast.LENGTH_SHORT).show(); }
+    }
+
+    private void startRestore() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain",
+                        "application/octet-stream"});
+        try { startActivityForResult(i, REQ_IMPORT); }
+        catch (Exception e) { Toast.makeText(this, "No file picker found", Toast.LENGTH_SHORT).show(); }
+    }
+
+    private void writeBackup(Uri uri) {
+        try {
+            JSONObject values = new JSONObject();
+            for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+                if (KEY_WIDGETS.equals(e.getKey())) continue;
+                Object v = e.getValue();
+                JSONObject item = new JSONObject();
+                if (v instanceof Set) {
+                    JSONArray arr = new JSONArray();
+                    for (Object o : (Set<?>) v) arr.put(String.valueOf(o));
+                    item.put("type", "set").put("value", arr);
+                } else if (v instanceof Boolean) item.put("type", "bool").put("value", v);
+                else if (v instanceof Integer) item.put("type", "int").put("value", v);
+                else if (v instanceof Long) item.put("type", "long").put("value", v);
+                else if (v instanceof Float) item.put("type", "float").put("value", ((Float) v).doubleValue());
+                else if (v instanceof String) item.put("type", "string").put("value", v);
+                else continue;
+                values.put(e.getKey(), item);
+            }
+            JSONObject root = new JSONObject().put("lune_backup", 1).put("prefs", values);
+            OutputStream out = getContentResolver().openOutputStream(uri, "wt");
+            if (out == null) throw new java.io.IOException("can't open file");
+            try { out.write(root.toString(2).getBytes("UTF-8")); } finally { out.close(); }
+            Toast.makeText(this, "Settings backed up", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Backup failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void readBackup(Uri uri) {
+        JSONObject values;
+        try {
+            InputStream in = getContentResolver().openInputStream(uri);
+            if (in == null) throw new java.io.IOException("can't open file");
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            try {
+                byte[] b = new byte[8192];
+                int n;
+                while ((n = in.read(b)) > 0) {
+                    buf.write(b, 0, n);
+                    if (buf.size() > 2 * 1024 * 1024) throw new java.io.IOException("file is too big");
+                }
+            } finally { in.close(); }
+            JSONObject root = new JSONObject(buf.toString("UTF-8"));
+            if (root.optInt("lune_backup", 0) != 1) throw new Exception("not a Lune backup");
+            values = root.getJSONObject("prefs");
+        } catch (Exception e) {
+            Toast.makeText(this, "Couldn't restore: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        // Keep this phone's widgets; replace everything else.
+        SharedPreferences.Editor ed = prefs.edit();
+        for (String k : prefs.getAll().keySet()) if (!KEY_WIDGETS.equals(k)) ed.remove(k);
+        java.util.Iterator<String> it = values.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (KEY_WIDGETS.equals(k)) continue;
+            JSONObject item = values.optJSONObject(k);
+            if (item == null) continue;
+            String type = item.optString("type");
+            try {
+                switch (type) {
+                    case "set": {
+                        JSONArray arr = item.getJSONArray("value");
+                        Set<String> set = new HashSet<>();
+                        for (int i = 0; i < arr.length(); i++) set.add(arr.getString(i));
+                        ed.putStringSet(k, set);
+                        break;
+                    }
+                    case "bool": ed.putBoolean(k, item.getBoolean("value")); break;
+                    case "int": ed.putInt(k, item.getInt("value")); break;
+                    case "long": ed.putLong(k, item.getLong("value")); break;
+                    case "float": ed.putFloat(k, (float) item.getDouble("value")); break;
+                    case "string": ed.putString(k, item.getString("value")); break;
+                }
+            } catch (Exception ignored) { } // skip a bad entry, keep the rest
+        }
+        ed.commit();
+        Toast.makeText(this, "Settings restored", Toast.LENGTH_SHORT).show();
+        recreate(); // simplest way to rebuild every view from the new settings
     }
 
     // ------------------------------------------------------------------ widgets
@@ -1210,6 +1526,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
+        if (req == REQ_EXPORT || req == REQ_IMPORT) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                if (req == REQ_EXPORT) writeBackup(data.getData()); else readBackup(data.getData());
+            }
+            return;
+        }
         if (req != REQ_BIND && req != REQ_CONFIGURE) return;
         int id = pendingWidgetId;
         if (data != null) id = data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
@@ -1514,11 +1836,20 @@ public class MainActivity extends Activity {
 
         @Override
         public View getView(int pos, View convert, ViewGroup parent) {
-            LinearLayout row;
+            LinearLayout cell, row;
             ImageView iv;
-            TextView tv;
+            TextView tv, section;
             if (convert == null) {
+                cell = new LinearLayout(MainActivity.this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                section = new TextView(MainActivity.this);
+                section.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                section.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                section.setPadding(dp(24), dp(12), dp(24), dp(4));
+                section.setClickable(true); // a label, not part of the app row below it
+                cell.addView(section);
                 row = new LinearLayout(MainActivity.this);
+                row.setDuplicateParentStateEnabled(true); // show the press ripple on the app row
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(dp(24), 0, dp(8), 0);
@@ -1535,13 +1866,21 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                 lp.leftMargin = dp(18);
                 row.addView(tv, lp);
-                row.setLayoutParams(new ListView.LayoutParams(
+                cell.addView(row, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                cell.setLayoutParams(new ListView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             } else {
-                row = (LinearLayout) convert;
+                cell = (LinearLayout) convert;
+                section = (TextView) cell.getChildAt(0);
+                row = (LinearLayout) cell.getChildAt(1);
                 iv = (ImageView) row.getChildAt(0);
                 tv = (TextView) row.getChildAt(1);
             }
+            String head = recentCount == 0 ? null : pos == 0 ? "Recent" : pos == recentCount ? "All apps" : null;
+            section.setVisibility(head == null ? View.GONE : View.VISIBLE);
+            section.setText(head);
+            section.setTextColor(theme.accent);
             AppEntry a = shown.get(pos);
             styleLabel(tv, DRAWER_SIZES);
             ((LinearLayout.LayoutParams) tv.getLayoutParams()).leftMargin =
@@ -1550,7 +1889,7 @@ public class MainActivity extends Activity {
             tv.setText(a.label);
             tv.setAlpha(hidden.contains(a.key) ? 0.5f : 1f);
             loadIcon(a, iv);
-            return row;
+            return cell;
         }
     }
 }
